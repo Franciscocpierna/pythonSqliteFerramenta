@@ -826,6 +826,12 @@ CAMPOS = {
     # `}` = fecha o dicionário, conjunto ou estrutura de compreensão.
     "pedido": {"rotulo": "Pedido", "tipo_sql": "TEXT", "widget": "Entry", "obrigatorio": True},
 
+    # Campos comuns que precisam de interpretação semântica pelo Assistente.
+    "sexo": {"rotulo": "Sexo", "tipo_sql": "TEXT", "widget": "Combobox", "opcoes": ["Masculino", "Feminino"]},
+    "genero": {"rotulo": "Gênero", "tipo_sql": "TEXT", "widget": "Combobox", "opcoes": ["Masculino", "Feminino", "Outro", "Prefiro não informar"]},
+    "senha": {"rotulo": "Senha", "tipo_sql": "TEXT", "widget": "PasswordEntry"},
+    "horario": {"rotulo": "Horário", "tipo_sql": "TEXT", "widget": "TimeEntry"},
+
 # Fecha a estrutura iniciada nas linhas anteriores e conclui esta parte da instrução.
 # `}` = fecha o dicionário, conjunto ou estrutura de compreensão.
 }
@@ -1958,285 +1964,476 @@ def _extrair_entidade(texto: str) -> str:
 # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
 # `str` = função ou tipo utilizado para representar e converter valores para texto.
 # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-def _extrair_campos_explicitos(texto: str):
 
-    # Armazena ou associa em `normal` o valor ou resultado definido nesta linha.
-    # `normal` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a normal.
-    # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-    # `_normalizar` = função, método ou classe chamada para executar a operação relacionada a normalizar.
-    # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-    # `texto` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a texto.
-    # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
+# Termos de ação são comandos de botões e nunca devem virar campos Entry.
+ACOES_IA_NAO_CAMPOS = {
+    "cadastrar", "cadastro", "salvar", "incluir", "adicionar", "alterar", "editar", "atualizar",
+    "excluir", "deletar", "apagar", "remover", "limpar", "pesquisar", "buscar", "filtrar",
+    "cancelar", "fechar", "sair", "voltar", "abrir", "executar", "confirmar", "entrar",
+}
+
+# Widgets que podem representar campos de dados dentro dos formulários gerados pelo Assistente.
+WIDGETS_CAMPOS_IA = {
+    "Combobox": [r"combobox", r"combo box", r"lista suspensa"],
+    "PasswordEntry": [r"passwordentry", r"password entry", r"campo de senha"],
+    "EmailEntry": [r"emailentry", r"email entry", r"campo de e[- ]?mail"],
+    "DateEntry": [r"dateentry", r"date entry", r"campo de data"],
+    "TimeEntry": [r"timeentry", r"time entry", r"campo de horario", r"campo de hora"],
+    "ScrolledText": [r"scrolledtext", r"scrolled text", r"texto com rolagem"],
+    "Checkbutton": [r"checkbutton", r"check button", r"caixa de selecao"],
+    "Radiobutton": [r"radiobutton", r"radio button", r"botao de opcao"],
+    "Spinbox": [r"spinbox", r"campo numerico com setas"],
+    "Scale": [r"scale", r"controle deslizante"],
+    "ToggleButton": [r"togglebutton", r"toggle button", r"botao liga desliga", r"liga/desliga"],
+    "Text": [r"campo text", r"texto multilinha", r"campo multilinha"],
+    "Entry": [r"campo entry", r"entry", r"campo de texto simples"],
+}
+
+# Componentes visuais que não precisam ser transformados em colunas do SQLite.
+COMPONENTES_EXTRAS_IA = {
+    "Listbox": [r"\blistbox\b"],
+    "Treeview": [r"\btreeview\b"],
+    "Separator": [r"\bseparator\b", r"separador horizontal"],
+    "VSeparator": [r"\bvseparator\b", r"separador vertical"],
+    "Frame": [r"\bframe\b", r"painel de grupo"],
+    "Filtro": [r"\bfiltro\b", r"campo de filtro"],
+    "Menubutton": [r"\bmenubutton\b", r"menu de opcoes"],
+    "Progressbar": [r"\bprogressbar\b", r"barra de progresso"],
+    "Canvas": [r"\bcanvas\b", r"area de desenho"],
+}
+
+
+def _limpar_nome_campo_ia(texto: str) -> str:
+    """Converte um trecho do prompt em nome de campo e rejeita ações de botão."""
+    bruto = texto.strip()
+    if not bruto:
+        return ""
+    try:
+        chave = _slug(bruto, "")
+    except IndexError:
+        return ""
+    if not chave:
+        return ""
+
+    # Remove artigos e palavras usadas apenas para indicar o tipo visual.
+    prefixos = (
+        "um_", "uma_", "o_", "a_", "campo_de_", "campo_", "entry_de_", "entry_",
+        "combobox_de_", "combobox_", "combo_box_de_", "combo_box_", "lista_suspensa_de_",
+        "lista_suspensa_", "checkbutton_de_", "checkbutton_", "radiobutton_de_", "radiobutton_",
+        "spinbox_de_", "spinbox_", "scale_de_", "scale_", "passwordentry_de_", "passwordentry_",
+        "emailentry_de_", "emailentry_", "dateentry_de_", "dateentry_", "timeentry_de_",
+        "timeentry_", "scrolledtext_de_", "scrolledtext_", "togglebutton_de_", "togglebutton_",
+        "texto_multilinha_de_", "texto_multilinha_", "texto_com_rolagem_de_", "texto_com_rolagem_",
+    )
+    mudou = True
+    while mudou:
+        mudou = False
+        for prefixo in prefixos:
+            if chave.startswith(prefixo):
+                chave = chave[len(prefixo):]
+                mudou = True
+                break
+
+    # Tudo que vier depois destas expressões descreve configuração, não o nome do campo.
+    chave = re.split(
+        r"_(?:com_opcoes|com_opcao|onde|que|contendo|opcoes|opcao|valores|valor|para_escolher|para_selecionar)_?",
+        chave,
+        maxsplit=1,
+    )[0].strip("_")
+
+    # Corrige nomes muito comuns.
+    aliases = {
+        "e_mail": "email",
+        "mail": "email",
+        "data_de_nascimento": "data_nascimento",
+        "data_nasc": "data_nascimento",
+        "fone": "telefone",
+        "hora": "horario",
+        "genero_sexual": "genero",
+    }
+    chave = aliases.get(chave, chave)
+
+    if not chave or chave in {"um", "uma", "o", "a", "de", "do", "da", "dos", "das"}:
+        return ""
+    partes = [p for p in chave.split("_") if p]
+    if not partes:
+        return ""
+    if chave.startswith("botao_") or chave.startswith("botoes_"):
+        return ""
+    if len(partes) <= 3 and any(p in ACOES_IA_NAO_CAMPOS for p in partes):
+        return ""
+    if chave in {
+        "botao", "botoes", "combobox", "listbox", "treeview", "label", "frame", "canvas",
+        "progressbar", "separator", "vseparator", "filtro", "menubutton", "togglebutton",
+        "checkbutton", "radiobutton", "spinbox", "scale", "text", "entry", "opcoes", "valores",
+    }:
+        return ""
+    return chave
+
+
+def _extrair_campos_tipados_ia(texto: str):
+    """Localiza campos quando o usuário informa explicitamente o tipo do componente."""
     normal = _normalizar(texto)
+    encontrados = {}
+    stop = (
+        r"(?=\s+(?:com|onde|que|contendo|usando|para escolher|para selecionar)\b|[,.;!?]|$|"
+        r"\s+e\s+(?:um|uma|o|a)\s+(?:campo|botao|combobox|listbox|treeview|label|frame|canvas|"
+        r"progressbar|separator|vseparator|filtro|menubutton|togglebutton|checkbutton|radiobutton|spinbox|scale)\b)"
+    )
 
-    # Armazena ou associa em `trecho` o valor ou resultado definido nesta linha.
-    # `trecho` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a trecho.
-    # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-    # texto vazio = representa uma string sem caracteres.
+    for widget, aliases in WIDGETS_CAMPOS_IA.items():
+        for alias in aliases:
+            padrao = rf"\b(?:{alias})\b(?:\s+(?:de|para|chamado|chamada))?\s+([a-z0-9_ -]{{2,55}}?){stop}"
+            for m in re.finditer(padrao, normal):
+                nome = _limpar_nome_campo_ia(m.group(1))
+                if nome:
+                    encontrados[nome] = widget
+
+    # Regras semânticas comuns que o usuário normalmente escreve sem o nome técnico do widget.
+    if re.search(r"\bsexo\b", normal) and (
+        re.search(r"\b(combobox|combo box|lista suspensa)\b", normal)
+        or ("masculino" in normal and "feminino" in normal)
+    ):
+        encontrados["sexo"] = "Combobox"
+    if re.search(r"\bsenha\b", normal) and re.search(r"\b(campo de senha|passwordentry|password entry)\b", normal):
+        encontrados["senha"] = "PasswordEntry"
+    if re.search(r"\be[- ]?mail\b", normal) and re.search(r"\b(emailentry|email entry|campo de e[- ]?mail)\b", normal):
+        encontrados["email"] = "EmailEntry"
+    return encontrados
+
+
+def _formatar_opcao_ia(valor: str) -> str:
+    valor = valor.strip(" -_:\t")
+    mapa = {
+        "masculino": "Masculino", "feminino": "Feminino", "ativo": "Ativo", "inativo": "Inativo",
+        "sim": "Sim", "nao": "Não", "outro": "Outro", "outros": "Outros", "pix": "Pix",
+        "dinheiro": "Dinheiro", "cartao": "Cartão", "credito": "Crédito", "debito": "Débito",
+        "sp": "SP", "rj": "RJ", "mg": "MG", "pr": "PR", "sc": "SC", "rs": "RS",
+    }
+    normal = _normalizar(valor).strip()
+    if normal in mapa:
+        return mapa[normal]
+    return " ".join(p.capitalize() for p in valor.split())
+
+
+def _extrair_opcoes_para_campo_ia(texto: str, nome_campo: str):
+    """Extrai valores como 'Masculino e Feminino' de uma Combobox pedida no prompt."""
+    normal = _normalizar(texto)
+    campo = re.escape(nome_campo.replace("_", " "))
+    padroes = [
+        rf"\b{campo}\b[^.!?]{{0,110}}?\bopcoes?\b\s*(?:de|:|=)?\s*([^.!?]+)",
+        rf"\b(?:combobox|combo box|lista suspensa)\s+(?:de\s+|para\s+)?{campo}\b\s+(?:com|contendo)\s+([^.!?]+)",
+    ]
     trecho = ""
+    for padrao in padroes:
+        m = re.search(padrao, normal)
+        if m:
+            trecho = m.group(1)
+            break
+    if not trecho:
+        return []
 
-    # Verifica a condição informada e executa o bloco seguinte somente quando ela for verdadeira.
-    # `if` = inicia uma estrutura condicional executada quando a condição for verdadeira.
-    # ` com ` = texto literal utilizado nesta instrução.
-    # `in` = verifica pertinência ou indica a sequência percorrida, conforme o contexto.
-    # `normal` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a normal.
-    # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
-    if " com " in normal:
+    trecho = re.split(
+        r"\b(?:e\s+)?(?:um|uma|o|a)?\s*(?:botao|botoes|campo|entry|text|combobox|listbox|treeview|"
+        r"checkbutton|radiobutton|spinbox|scale|separator|vseparator|frame|filtro|passwordentry|emailentry|"
+        r"dateentry|timeentry|scrolledtext|menubutton|togglebutton|progressbar|canvas)\b",
+        trecho,
+        maxsplit=1,
+    )[0]
 
-        # Armazena ou associa em `trecho` o valor ou resultado definido nesta linha.
-        # `trecho` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a trecho.
-        # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-        # `normal` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a normal.
-        # `.` = acessa um atributo, método ou recurso pertencente ao objeto indicado antes do ponto.
-        # `split` = função, método ou classe chamada para executar a operação relacionada a split.
-        # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # ` com ` = texto literal utilizado nesta instrução.
-        # `,` = separa argumentos, parâmetros, propriedades ou elementos desta estrutura.
-        # `1` = valor numérico um utilizado como unidade, incremento, índice ou valor lógico numérico, conforme o contexto desta linha.
-        # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `[` = abre uma lista, índice, acesso a elemento ou compreensão.
-        # `1` = valor numérico um utilizado como unidade, incremento, índice ou valor lógico numérico, conforme o contexto desta linha.
-        # `]` = fecha a lista, índice, acesso a elemento ou compreensão.
-        trecho = normal.split(" com ", 1)[1]
+    opcoes = []
+    for parte in re.split(r"\s*,\s*|\s*;\s*|\s*/\s*|\s+e\s+|\s+ou\s+", trecho):
+        parte = parte.strip(" .:-")
+        if not parte or len(parte) > 35:
+            continue
+        chave = _slug(parte, "")
+        if not chave or chave in ACOES_IA_NAO_CAMPOS:
+            continue
+        valor = _formatar_opcao_ia(parte)
+        if valor and valor not in opcoes:
+            opcoes.append(valor)
+    return opcoes[:12]
 
-        # Armazena ou associa em `trecho` o valor ou resultado definido nesta linha.
-        # `trecho` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a trecho.
-        # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-        # `re` = módulo utilizado para trabalhar com expressões regulares.
-        # `.` = acessa um atributo, método ou recurso pertencente ao objeto indicado antes do ponto.
-        # `split` = função, método ou classe chamada para executar a operação relacionada a split.
-        # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `[.!?]` = texto literal utilizado nesta instrução.
-        # `,` = separa argumentos, parâmetros, propriedades ou elementos desta estrutura.
-        # `1` = valor numérico um utilizado como unidade, incremento, índice ou valor lógico numérico, conforme o contexto desta linha.
-        # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `[` = abre uma lista, índice, acesso a elemento ou compreensão.
-        # `0` = valor numérico zero utilizado como valor inicial, índice, limite ou ausência de quantidade, conforme o contexto desta linha.
-        # `]` = fecha a lista, índice, acesso a elemento ou compreensão.
-        trecho = re.split(r"[.!?]", trecho, 1)[0]
 
-        # Armazena ou associa em `trecho` o valor ou resultado definido nesta linha.
-        # `trecho` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a trecho.
-        # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-        # `re` = módulo utilizado para trabalhar com expressões regulares.
-        # `.` = acessa um atributo, método ou recurso pertencente ao objeto indicado antes do ponto.
-        # `split` = função, método ou classe chamada para executar a operação relacionada a split.
-        # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `\\b(?:quero|inclua|adicione|coloque|botoes|telas|menu|login)\\b` = texto literal utilizado nesta instrução.
-        # `,` = separa argumentos, parâmetros, propriedades ou elementos desta estrutura.
-        # `1` = valor numérico um utilizado como unidade, incremento, índice ou valor lógico numérico, conforme o contexto desta linha.
-        # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `[` = abre uma lista, índice, acesso a elemento ou compreensão.
-        # `0` = valor numérico zero utilizado como valor inicial, índice, limite ou ausência de quantidade, conforme o contexto desta linha.
-        # `]` = fecha a lista, índice, acesso a elemento ou compreensão.
-        trecho = re.split(r"\b(?:quero|inclua|adicione|coloque|botoes|telas|menu|login)\b", trecho, 1)[0]
+def _defs_campos_ia(nomes, texto: str):
+    """Cria definições de campos respeitando Entry, Combobox, senha, data e outros tipos pedidos."""
+    tipados = _extrair_campos_tipados_ia(texto)
+    saida = []
+    vistos = set()
+    for nome in nomes:
+        chave = _limpar_nome_campo_ia(nome)
+        if not chave or chave in vistos:
+            continue
+        vistos.add(chave)
+        item = _campo_def(chave)
 
-    # Armazena ou associa em `candidatos` o valor ou resultado definido nesta linha.
-    # `candidatos` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a candidatos.
-    # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-    # `[` = abre uma lista, índice, acesso a elemento ou compreensão.
-    # `]` = fecha a lista, índice, acesso a elemento ou compreensão.
+        widget = tipados.get(chave)
+        if chave == "sexo" and not widget:
+            widget = "Combobox"
+        if widget:
+            item["widget"] = widget
+
+        opcoes = _extrair_opcoes_para_campo_ia(texto, chave)
+        if item.get("widget") == "Combobox":
+            if opcoes:
+                item["opcoes"] = opcoes
+            elif chave == "sexo":
+                item["opcoes"] = ["Masculino", "Feminino"]
+
+        if item.get("widget") in {"Spinbox", "Checkbutton", "ToggleButton"}:
+            item["tipo_sql"] = "INTEGER"
+        elif item.get("widget") == "Scale":
+            item["tipo_sql"] = "REAL"
+        if item.get("widget") == "EmailEntry":
+            item["validacao"] = "E-mail"
+        if item.get("widget") == "DateEntry":
+            item["mascara"] = "Data"
+            item["validacao"] = "Data"
+        saida.append(item)
+    return saida
+
+
+def _botoes_solicitados_ia(texto: str):
+    """Identifica ações citadas em frases que realmente falam de botões."""
+    normal = _normalizar(texto)
+    if not re.search(r"\bboto(?:a|õ)?es?\b|\bbotao\b|\bbutton\b", normal):
+        return []
+
+    mapa = [
+        (("cadastrar", "cadastro"), "Cadastrar", "Cadastrar no SQLite"),
+        (("salvar",), "Salvar", "Cadastrar no SQLite"),
+        (("incluir", "adicionar"), "Adicionar", "Cadastrar no SQLite"),
+        (("alterar",), "Alterar", "Atualizar registro"),
+        (("editar",), "Editar", "Atualizar registro"),
+        (("atualizar",), "Atualizar", "Atualizar registro"),
+        (("excluir", "deletar", "apagar", "remover"), "Excluir", "Excluir registro"),
+        (("limpar",), "Limpar", "Limpar campos selecionados"),
+        (("pesquisar", "buscar", "filtrar"), "Pesquisar", "Pesquisar / aplicar filtro"),
+        (("fechar",), "Fechar", "Fechar sistema"),
+        (("sair",), "Sair", "Sair da conta"),
+        (("voltar",), "Voltar", "Voltar para tela anterior"),
+    ]
+
+    # Só considera sentenças que mencionam botão, evitando transformar verbos do texto em ações indevidas.
+    sentencas = [s for s in re.split(r"[.!?]", normal) if re.search(r"\bbotao|\bbotoes|\bbutton", s)]
+    achados = []
+    for sentenca in sentencas:
+        for palavras, rotulo, acao in mapa:
+            if any(re.search(rf"\b{re.escape(p)}\b", sentenca) for p in palavras):
+                if (rotulo, acao) not in achados:
+                    achados.append((rotulo, acao))
+    return achados
+
+
+def _telas_funcionais_ia(projeto: Projeto):
+    telas = [t for t in projeto.telas if _normalizar(t.nome) not in {"login", "menu", "menu principal"}]
+    return telas or list(projeto.telas[:1])
+
+
+def _remover_falsos_campos_de_acao_ia(projeto: Projeto):
+    """Remove Entry criados por engano a partir de palavras como Cadastrar, Editar e Excluir."""
+    for tela in _telas_funcionais_ia(projeto):
+        invalidos = set()
+        for campo in list(tela.campos_banco):
+            chave = _normalizar(campo.nome).replace(" ", "_")
+            partes = [p for p in chave.split("_") if p]
+            if campo.chave_primaria:
+                continue
+            if chave.startswith("botao_") or (len(partes) <= 3 and any(p in ACOES_IA_NAO_CAMPOS for p in partes)):
+                invalidos.add(campo.nome)
+        if not invalidos:
+            continue
+        tela.campos_banco = [c for c in tela.campos_banco if c.nome not in invalidos]
+        tela.componentes = [
+            c for c in tela.componentes
+            if c.nome not in invalidos and not any(c.nome == f"lbl_{nome}" for nome in invalidos)
+        ]
+        for comp in tela.componentes:
+            if getattr(comp, "campos_acao", None):
+                comp.campos_acao = [nome for nome in comp.campos_acao if nome not in invalidos]
+
+
+def _garantir_campos_tipados_ia(projeto: Projeto, texto: str):
+    """Ajusta o tipo do campo e cria o campo quando o pedido explícito não foi preservado pela IA externa."""
+    from .modelos import CampoBanco, Componente
+    tipados = _extrair_campos_tipados_ia(texto)
+    if "sexo" in _normalizar(texto) and ("masculino" in _normalizar(texto) and "feminino" in _normalizar(texto)):
+        tipados["sexo"] = "Combobox"
+    if not tipados:
+        return
+
+    telas = _telas_funcionais_ia(projeto)
+    if not telas:
+        return
+    tela = telas[0]
+    defs = {item["nome"]: item for item in _defs_campos_ia(tipados.keys(), texto)}
+
+    for nome, widget in tipados.items():
+        item = defs.get(nome) or _campo_def(nome, widget=widget)
+        encontrado = None
+        for alvo in telas:
+            encontrado = next((c for c in alvo.componentes if c.nome == nome), None)
+            if encontrado:
+                tela = alvo
+                break
+        if encontrado:
+            encontrado.tipo = item.get("widget", widget)
+            encontrado.opcoes = list(item.get("opcoes") or [])
+            encontrado.mascara = item.get("mascara", "Nenhuma")
+            encontrado.validacao = item.get("validacao", "Nenhuma")
+            encontrado.obrigatorio = bool(item.get("obrigatorio", False))
+            continue
+
+        # Caso a IA externa tenha omitido o campo, acrescenta-o no final da tela sem mexer no restante do layout.
+        if any(c.nome == nome for c in tela.campos_banco):
+            continue
+        y = max([c.y + c.altura for c in tela.componentes] or [100]) + 25
+        rotulo = item.get("rotulo", nome.replace("_", " ").title())
+        tela.componentes.append(Componente("Label", 70, y, 180, 28, f"lbl_{nome}", rotulo))
+        altura = 110 if item.get("widget") in {"Text", "ScrolledText"} else 34
+        largura = 360 if item.get("widget") in {"Text", "ScrolledText"} else 260
+        tela.componentes.append(Componente(
+            item.get("widget", widget), 255, y - 3, largura, altura, nome, "",
+            opcoes=list(item.get("opcoes") or []), campo_banco=nome,
+            mascara=item.get("mascara", "Nenhuma"), validacao=item.get("validacao", "Nenhuma"),
+            obrigatorio=bool(item.get("obrigatorio", False)),
+        ))
+        tela.campos_banco.append(CampoBanco(nome, item.get("tipo_sql", "TEXT"), bool(item.get("obrigatorio", False)), False))
+        for comp in tela.componentes:
+            if comp.acao in {"Cadastrar no SQLite", "Atualizar registro"} and nome not in comp.campos_acao:
+                comp.campos_acao.append(nome)
+        tela.altura = max(tela.altura, y + altura + 50)
+
+
+def _ajustar_botoes_ia(projeto: Projeto, texto: str):
+    """Usa botões reais para ações citadas no prompt e nunca campos Entry."""
+    solicitados = _botoes_solicitados_ia(texto)
+    if not solicitados:
+        return
+    from .modelos import Componente
+    telas = _telas_funcionais_ia(projeto)
+    if not telas:
+        return
+    tela = telas[0]
+
+    por_acao = {}
+    for comp in tela.componentes:
+        if comp.tipo == "Button" and comp.acao and comp.acao != "Nenhuma":
+            por_acao.setdefault(comp.acao, []).append(comp)
+
+    usados = set()
+    for rotulo, acao in solicitados:
+        candidatos = [c for c in por_acao.get(acao, []) if c.id not in usados]
+        if candidatos:
+            comp = candidatos[0]
+            comp.texto = rotulo
+            usados.add(comp.id)
+            continue
+
+        # Se Alterar e Editar forem pedidos juntos, o mesmo comando pode ser apresentado como uma ação única.
+        if acao == "Atualizar registro" and por_acao.get(acao):
+            comp = por_acao[acao][0]
+            atuais = [p.strip() for p in comp.texto.split("/")]
+            if rotulo not in atuais:
+                comp.texto = "Alterar / Editar" if {rotulo, *atuais} & {"Alterar", "Editar"} else rotulo
+            continue
+
+        y = max([c.y + c.altura for c in tela.componentes] or [100]) + 20
+        comp = Componente("Button", 70, y, 170, 40, f"btn_{_slug(rotulo, 'acao')}", rotulo, acao=acao)
+        tela.componentes.append(comp)
+        tela.altura = max(tela.altura, y + 70)
+
+
+def _adicionar_componentes_extras_ia(projeto: Projeto, texto: str):
+    """Reconhece componentes especiais da biblioteca quando o nome aparece no prompt."""
+    from .biblioteca import ITENS_BIBLIOTECA
+    from .modelos import Componente
+    normal = _normalizar(texto)
+    telas = _telas_funcionais_ia(projeto)
+    if not telas:
+        return
+    tela = telas[0]
+    padroes_biblioteca = {item["tipo"]: item for item in ITENS_BIBLIOTECA}
+
+    for tipo, aliases in COMPONENTES_EXTRAS_IA.items():
+        if not any(re.search(alias, normal) for alias in aliases):
+            continue
+        # Treeview e Filtro já fazem parte de todo CRUD; se existem, o pedido já foi atendido.
+        if tipo in {"Treeview", "Filtro"} and any(c.tipo == tipo for c in tela.componentes):
+            continue
+        nome = f"ia_{_slug(tipo, 'componente')}"
+        if any(c.nome == nome for c in tela.componentes):
+            continue
+        base = padroes_biblioteca.get(tipo, {})
+        y = max([c.y + c.altura for c in tela.componentes] or [100]) + 20
+        largura = int(base.get("largura", 260))
+        altura = int(base.get("altura", 40))
+        texto_padrao = base.get("texto", "")
+        opcoes = list(base.get("opcoes") or [])
+        tela.componentes.append(Componente(tipo, 70, y, largura, altura, nome, texto_padrao, opcoes=opcoes))
+        tela.altura = max(tela.altura, y + altura + 40)
+
+
+def _ajustar_projeto_por_prompt_ia(projeto: Projeto, texto: str) -> Projeto:
+    """Camada final de entendimento do prompt usada tanto pela IA local quanto pelo Ollama."""
+    _remover_falsos_campos_de_acao_ia(projeto)
+    _garantir_campos_tipados_ia(projeto, texto)
+    _ajustar_botoes_ia(projeto, texto)
+    _adicionar_componentes_extras_ia(projeto, texto)
+    return projeto
+
+def _extrair_campos_explicitos(texto: str):
+    normal = _normalizar(texto)
     candidatos = []
 
-    # Verifica a condição informada e executa o bloco seguinte somente quando ela for verdadeira.
-    # `if` = inicia uma estrutura condicional executada quando a condição for verdadeira.
-    # `trecho` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a trecho.
-    # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
-    if trecho:
+    def adicionar_trecho(trecho: str):
+        # Ao encontrar um componente ou uma lista de botões, o restante não faz parte dos campos comuns.
+        trecho = re.split(
+            r"\b(?:botoes?|botao|button|combobox|combo box|lista suspensa|listbox|treeview|canvas|progressbar|"
+            r"separator|vseparator|frame|menubutton|togglebutton|checkbutton|radiobutton|spinbox|scale)\b",
+            trecho,
+            maxsplit=1,
+        )[0]
+        for item in re.split(r"\s*,\s*|\s*;\s*|\s*/\s*|\s+e\s+", trecho):
+            chave = _limpar_nome_campo_ia(item)
+            if chave and chave not in candidatos:
+                candidatos.append(chave)
 
-        # Percorre os elementos da sequência indicada e executa o bloco para cada item encontrado.
-        # `for` = inicia uma repetição que percorre os elementos de uma sequência ou iterável.
-        # `item` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a item.
-        # `in` = verifica pertinência ou indica a sequência percorrida, conforme o contexto.
-        # `trecho` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a trecho.
-        # `.` = acessa um atributo, método ou recurso pertencente ao objeto indicado antes do ponto.
-        # `replace` = função, método ou classe chamada para executar a operação relacionada a replace.
-        # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # ` e ` = texto literal utilizado nesta instrução.
-        # `,` = separa argumentos, parâmetros, propriedades ou elementos desta estrutura.
-        # `,` = texto literal utilizado nesta instrução.
-        # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `;` = texto literal utilizado nesta instrução.
-        # `/` = texto literal utilizado nesta instrução.
-        # `split` = função, método ou classe chamada para executar a operação relacionada a split.
-        # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
-        for item in trecho.replace(" e ", ",").replace(";", ",").replace("/", ",").split(","):
+    # Prioriza trechos em que o usuário escreve explicitamente "campos ...".
+    for m in re.finditer(r"\bcampos?\s+(?:de\s+)?([^.!?]+)", normal):
+        contexto_anterior = normal[max(0, m.start() - 12):m.start()]
+        if re.search(r"\bnao\s*$", contexto_anterior):
+            continue
+        adicionar_trecho(m.group(1))
 
-            # Armazena ou associa em `item` o valor ou resultado definido nesta linha.
-            # `item` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a item.
-            # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-            # `_slug` = função, método ou classe chamada para executar a operação relacionada a slug.
-            # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-            # `.` = acessa um atributo, método ou recurso pertencente ao objeto indicado antes do ponto.
-            # `strip` = função, método ou classe chamada para executar a operação relacionada a strip.
-            # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-            # `,` = separa argumentos, parâmetros, propriedades ou elementos desta estrutura.
-            # texto vazio = representa uma string sem caracteres.
-            item = _slug(item.strip(), "")
+    # Também entende pedidos naturais como "cadastro de clientes com nome, telefone, sexo...".
+    m = re.search(r"\b(?:cadastro|sistema|formulario|programa|tela)\b[^.!?]*?\bcom\b\s+([^.!?]+)", normal)
+    if m:
+        adicionar_trecho(m.group(1))
 
-            # Armazena ou associa em `item` o valor ou resultado definido nesta linha.
-            # `item` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a item.
-            # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-            # `re` = módulo utilizado para trabalhar com expressões regulares.
-            # `.` = acessa um atributo, método ou recurso pertencente ao objeto indicado antes do ponto.
-            # `sub` = função, método ou classe chamada para executar a operação relacionada a sub.
-            # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-            # `^(campo_|um_|uma_)` = texto literal utilizado nesta instrução.
-            # `,` = separa argumentos, parâmetros, propriedades ou elementos desta estrutura.
-            # texto vazio = representa uma string sem caracteres.
-            # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-            item = re.sub(r"^(campo_|um_|uma_)", "", item)
-
-            # Verifica a condição informada e executa o bloco seguinte somente quando ela for verdadeira.
-            # `if` = inicia uma estrutura condicional executada quando a condição for verdadeira.
-            # `item` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a item.
-            # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
-            if item:
-
-                # Executa `candidatos.append` com os argumentos informados para realizar a operação correspondente.
-                # `candidatos` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a candidatos.
-                # `.` = acessa um atributo, método ou recurso pertencente ao objeto indicado antes do ponto.
-                # `append` = função, método ou classe chamada para executar a operação relacionada a append.
-                # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-                # `item` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a item.
-                # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-                candidatos.append(item)
-
-    # Percorre os elementos da sequência indicada e executa o bloco para cada item encontrado.
-    # `for` = inicia uma repetição que percorre os elementos de uma sequência ou iterável.
-    # `chave` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a chave.
-    # `in` = verifica pertinência ou indica a sequência percorrida, conforme o contexto.
-    # `CAMPOS` = constante utilizada para armazenar o valor relacionado a campos.
-    # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
+    # Campos conhecidos citados em qualquer ponto do pedido entram na definição.
     for chave in CAMPOS:
-
-        # Verifica a condição informada e executa o bloco seguinte somente quando ela for verdadeira.
-        # `if` = inicia uma estrutura condicional executada quando a condição for verdadeira.
-        # `chave` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a chave.
-        # `.` = acessa um atributo, método ou recurso pertencente ao objeto indicado antes do ponto.
-        # `replace` = função, método ou classe chamada para executar a operação relacionada a replace.
-        # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `_` = texto literal utilizado nesta instrução.
-        # `,` = separa argumentos, parâmetros, propriedades ou elementos desta estrutura.
-        # ` ` = texto literal utilizado nesta instrução.
-        # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `in` = verifica pertinência ou indica a sequência percorrida, conforme o contexto.
-        # `normal` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a normal.
-        # `and` = operador lógico E, que exige que as condições relacionadas sejam verdadeiras.
-        # `not` = inverte o resultado lógico da expressão seguinte.
-        # `candidatos` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a candidatos.
-        # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
-        if chave.replace("_", " ") in normal and chave not in candidatos:
-
-            # Executa `candidatos.append` com os argumentos informados para realizar a operação correspondente.
-            # `candidatos` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a candidatos.
-            # `.` = acessa um atributo, método ou recurso pertencente ao objeto indicado antes do ponto.
-            # `append` = função, método ou classe chamada para executar a operação relacionada a append.
-            # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-            # `chave` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a chave.
-            # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
+        if re.search(rf"\b{re.escape(chave.replace('_', ' '))}\b", normal) and chave not in candidatos:
             candidatos.append(chave)
 
-    # Armazena ou associa em `saida` o valor ou resultado definido nesta linha.
-    # `saida` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a saida.
-    # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-    # `[` = abre uma lista, índice, acesso a elemento ou compreensão.
-    # `]` = fecha a lista, índice, acesso a elemento ou compreensão.
+    # Um tipo explícito, como "Combobox de sexo", também cria o campo correto.
+    for chave in _extrair_campos_tipados_ia(texto):
+        if chave not in candidatos:
+            candidatos.append(chave)
+
     saida = []
+    for item in candidatos:
+        chave = _limpar_nome_campo_ia(item)
+        if not chave or chave in saida:
+            continue
+        if chave == "data" and "data_nascimento" in saida:
+            continue
+        saida.append(chave)
 
-    # Percorre os elementos da sequência indicada e executa o bloco para cada item encontrado.
-    # `for` = inicia uma repetição que percorre os elementos de uma sequência ou iterável.
-    # `c` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a c.
-    # `in` = verifica pertinência ou indica a sequência percorrida, conforme o contexto.
-    # `candidatos` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a candidatos.
-    # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
-    for c in candidatos:
-
-        # Verifica a condição informada e executa o bloco seguinte somente quando ela for verdadeira.
-        # `if` = inicia uma estrutura condicional executada quando a condição for verdadeira.
-        # `c` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a c.
-        # `==` = operador de comparação utilizado para verificar se os valores são iguais.
-        # `e_mail` = texto literal utilizado nesta instrução.
-        # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
-        # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-        # `email` = texto literal utilizado nesta instrução.
-        if c == "e_mail": c = "email"
-
-        # Verifica a condição informada e executa o bloco seguinte somente quando ela for verdadeira.
-        # `if` = inicia uma estrutura condicional executada quando a condição for verdadeira.
-        # `mail` = texto literal utilizado nesta instrução.
-        # `in` = verifica pertinência ou indica a sequência percorrida, conforme o contexto.
-        # `c` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a c.
-        # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
-        # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-        # `email` = texto literal utilizado nesta instrução.
-        if "mail" in c: c = "email"
-
-        # Verifica a condição informada e executa o bloco seguinte somente quando ela for verdadeira.
-        # `if` = inicia uma estrutura condicional executada quando a condição for verdadeira.
-        # `nascimento` = texto literal utilizado nesta instrução.
-        # `in` = verifica pertinência ou indica a sequência percorrida, conforme o contexto.
-        # `c` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a c.
-        # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
-        # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-        # `data_nascimento` = texto literal utilizado nesta instrução.
-        if "nascimento" in c: c = "data_nascimento"
-
-        # Verifica a condição informada e executa o bloco seguinte somente quando ela for verdadeira.
-        # `if` = inicia uma estrutura condicional executada quando a condição for verdadeira.
-        # `fone` = texto literal utilizado nesta instrução.
-        # `in` = verifica pertinência ou indica a sequência percorrida, conforme o contexto.
-        # `c` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a c.
-        # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
-        # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-        # `telefone` = texto literal utilizado nesta instrução.
-        if "fone" in c: c = "telefone"
-
-        # Verifica a condição informada e executa o bloco seguinte somente quando ela for verdadeira.
-        # `if` = inicia uma estrutura condicional executada quando a condição for verdadeira.
-        # `c` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a c.
-        # `not` = inverte o resultado lógico da expressão seguinte.
-        # `in` = verifica pertinência ou indica a sequência percorrida, conforme o contexto.
-        # `saida` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a saida.
-        # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
-        if c not in saida:
-
-            # Executa `saida.append` com os argumentos informados para realizar a operação correspondente.
-            # `saida` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a saida.
-            # `.` = acessa um atributo, método ou recurso pertencente ao objeto indicado antes do ponto.
-            # `append` = função, método ou classe chamada para executar a operação relacionada a append.
-            # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-            # `c` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a c.
-            # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-            saida.append(c)
-
-    # Verifica a condição informada e executa o bloco seguinte somente quando ela for verdadeira.
-    # `if` = inicia uma estrutura condicional executada quando a condição for verdadeira.
-    # `data_nascimento` = texto literal utilizado nesta instrução.
-    # `in` = verifica pertinência ou indica a sequência percorrida, conforme o contexto.
-    # `saida` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a saida.
-    # `and` = operador lógico E, que exige que as condições relacionadas sejam verdadeiras.
-    # `data` = texto literal utilizado nesta instrução.
-    # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
     if "data_nascimento" in saida and "data" in saida:
-
-        # Executa `saida.remove` com os argumentos informados para realizar a operação correspondente.
-        # `saida` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a saida.
-        # `.` = acessa um atributo, método ou recurso pertencente ao objeto indicado antes do ponto.
-        # `remove` = função, método ou classe chamada para executar a operação relacionada a remove.
-        # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `data` = texto literal utilizado nesta instrução.
-        # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
         saida.remove("data")
-
-    # Retorna o resultado desta linha para o ponto do programa que chamou a rotina atual.
-    # `return` = encerra a rotina atual e devolve o valor especificado.
-    # `saida` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a saida.
-    # `[` = abre uma lista, índice, acesso a elemento ou compreensão.
-    # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
-    # `14` = valor numérico utilizado nesta linha para configurar, comparar, calcular ou representar a quantidade correspondente.
-    # `]` = fecha a lista, índice, acesso a elemento ou compreensão.
     return saida[:14]
+
 
 # Define a rotina `_extrair_campos_do_modulo`, responsável por executar a lógica relacionada a extrair campos do modulo.
 # `def` = define uma nova função ou um novo método.
@@ -2432,109 +2629,17 @@ def _extrair_campos_do_modulo(texto: str, nome_modulo: str):
 # `texto` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a texto.
 # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
 def _defs_modulo(nome_modulo: str, texto: str):
-
-    # Armazena ou associa em `especificos` o valor ou resultado definido nesta linha.
-    # `especificos` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a especificos.
-    # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-    # `_extrair_campos_do_modulo` = função, método ou classe chamada para executar a operação relacionada a extrair campos do modulo.
-    # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-    # `texto` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a texto.
-    # `,` = separa argumentos, parâmetros, propriedades ou elementos desta estrutura.
-    # `nome_modulo` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a nome modulo.
-    # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
     especificos = _extrair_campos_do_modulo(texto, nome_modulo)
-
-    # Verifica a condição informada e executa o bloco seguinte somente quando ela for verdadeira.
-    # `if` = inicia uma estrutura condicional executada quando a condição for verdadeira.
-    # `especificos` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a especificos.
-    # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
     if especificos:
-
-        # Retorna o resultado desta linha para o ponto do programa que chamou a rotina atual.
-        # `return` = encerra a rotina atual e devolve o valor especificado.
-        # `[` = abre uma lista, índice, acesso a elemento ou compreensão.
-        # `_campo_def` = função, método ou classe chamada para executar a operação relacionada a campo def.
-        # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `c` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a c.
-        # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `for` = inicia uma repetição que percorre os elementos de uma sequência ou iterável.
-        # `in` = verifica pertinência ou indica a sequência percorrida, conforme o contexto.
-        # `especificos` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a especificos.
-        # `]` = fecha a lista, índice, acesso a elemento ou compreensão.
-        return [_campo_def(c) for c in especificos]
-
-    # Armazena ou associa em `base` o valor ou resultado definido nesta linha.
-    # `base` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a base.
-    # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-    # `MODULOS` = constante utilizada para armazenar o valor relacionado a modulos.
-    # `.` = acessa um atributo, método ou recurso pertencente ao objeto indicado antes do ponto.
-    # `get` = função, método ou classe chamada para executar a operação relacionada a get.
-    # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-    # `nome_modulo` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a nome modulo.
-    # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
+        return _defs_campos_ia(especificos, texto)
     base = MODULOS.get(nome_modulo) or MODULOS_INTELIGENTES.get(nome_modulo)
-
-    # Verifica a condição informada e executa o bloco seguinte somente quando ela for verdadeira.
-    # `if` = inicia uma estrutura condicional executada quando a condição for verdadeira.
-    # `base` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a base.
-    # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
     if base:
-
-        # Retorna o resultado desta linha para o ponto do programa que chamou a rotina atual.
-        # `return` = encerra a rotina atual e devolve o valor especificado.
-        # `[` = abre uma lista, índice, acesso a elemento ou compreensão.
-        # `_campo_def` = função, método ou classe chamada para executar a operação relacionada a campo def.
-        # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `c` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a c.
-        # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `for` = inicia uma repetição que percorre os elementos de uma sequência ou iterável.
-        # `in` = verifica pertinência ou indica a sequência percorrida, conforme o contexto.
-        # `base` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a base.
-        # `]` = fecha a lista, índice, acesso a elemento ou compreensão.
-        return [_campo_def(c) for c in base]
-
-    # Armazena ou associa em `explicitos` o valor ou resultado definido nesta linha.
-    # `explicitos` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a explicitos.
-    # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-    # `_extrair_campos_explicitos` = função, método ou classe chamada para executar a operação relacionada a extrair campos explicitos.
-    # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-    # `texto` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a texto.
-    # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
+        return _defs_campos_ia(base, texto)
     explicitos = _extrair_campos_explicitos(texto)
-
-    # Verifica a condição informada e executa o bloco seguinte somente quando ela for verdadeira.
-    # `if` = inicia uma estrutura condicional executada quando a condição for verdadeira.
-    # `explicitos` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a explicitos.
-    # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
     if explicitos:
+        return _defs_campos_ia(explicitos[:8], texto)
+    return _defs_campos_ia(["nome", "descricao", "status"], texto)
 
-        # Retorna o resultado desta linha para o ponto do programa que chamou a rotina atual.
-        # `return` = encerra a rotina atual e devolve o valor especificado.
-        # `[` = abre uma lista, índice, acesso a elemento ou compreensão.
-        # `_campo_def` = função, método ou classe chamada para executar a operação relacionada a campo def.
-        # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `c` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a c.
-        # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `for` = inicia uma repetição que percorre os elementos de uma sequência ou iterável.
-        # `in` = verifica pertinência ou indica a sequência percorrida, conforme o contexto.
-        # `explicitos` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a explicitos.
-        # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
-        # `8` = valor numérico utilizado nesta linha para configurar, comparar, calcular ou representar a quantidade correspondente.
-        # `]` = fecha a lista, índice, acesso a elemento ou compreensão.
-        return [_campo_def(c) for c in explicitos[:8]]
-
-    # Retorna o resultado desta linha para o ponto do programa que chamou a rotina atual.
-    # `return` = encerra a rotina atual e devolve o valor especificado.
-    # `[` = abre uma lista, índice, acesso a elemento ou compreensão.
-    # `_campo_def` = função, método ou classe chamada para executar a operação relacionada a campo def.
-    # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-    # `nome` = texto literal utilizado nesta instrução.
-    # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-    # `,` = separa argumentos, parâmetros, propriedades ou elementos desta estrutura.
-    # `descricao` = texto literal utilizado nesta instrução.
-    # `status` = texto literal utilizado nesta instrução.
-    # `]` = fecha a lista, índice, acesso a elemento ou compreensão.
-    return [_campo_def("nome"), _campo_def("descricao"), _campo_def("status")]
 
 # Define a rotina `_projeto_interpretador_local`, responsável por executar a lógica relacionada a projeto interpretador local.
 # `def` = define uma nova função ou um novo método.
@@ -2547,365 +2652,37 @@ def _defs_modulo(nome_modulo: str, texto: str):
 # `->` = indica a anotação do tipo de valor retornado pela função ou método.
 # `Projeto` = classe que representa um projeto criado no Gerador Visual.
 def _projeto_interpretador_local(descricao: str) -> Projeto:
-
-    # Armazena ou associa em `normal` o valor ou resultado definido nesta linha.
-    # `normal` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a normal.
-    # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-    # `_normalizar` = função, método ou classe chamada para executar a operação relacionada a normalizar.
-    # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-    # `descricao` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a descricao.
-    # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
     normal = _normalizar(descricao)
-
-    # Armazena ou associa em `modulos` o valor ou resultado definido nesta linha.
-    # `modulos` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a modulos.
-    # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-    # `_detectar_modulos` = função, método ou classe chamada para executar a operação relacionada a detectar modulos.
-    # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-    # `descricao` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a descricao.
-    # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
     modulos = _detectar_modulos(descricao)
-
-    # Armazena ou associa em `campos_explicitos` o valor ou resultado definido nesta linha.
-    # `campos_explicitos` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a campos explicitos.
-    # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-    # `_extrair_campos_explicitos` = função, método ou classe chamada para executar a operação relacionada a extrair campos explicitos.
-    # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-    # `descricao` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a descricao.
-    # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
     campos_explicitos = _extrair_campos_explicitos(descricao)
-
-    # Verifica a condição informada e executa o bloco seguinte somente quando ela for verdadeira.
-    # `if` = inicia uma estrutura condicional executada quando a condição for verdadeira.
-    # `not` = inverte o resultado lógico da expressão seguinte.
-    # `modulos` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a modulos.
-    # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
     if not modulos:
-
-        # Armazena ou associa em `entidade` o valor ou resultado definido nesta linha.
-        # `entidade` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a entidade.
-        # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-        # `_extrair_entidade` = função, método ou classe chamada para executar a operação relacionada a extrair entidade.
-        # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `descricao` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a descricao.
-        # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
         entidade = _extrair_entidade(descricao)
-
-        # Armazena ou associa em `nome_tela` o valor ou resultado definido nesta linha.
-        # `nome_tela` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a nome tela.
-        # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-        # `entidade` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a entidade.
-        # `if` = inicia uma estrutura condicional executada quando a condição for verdadeira.
-        # `!=` = operador de comparação utilizado para verificar se os valores são diferentes.
-        # `Registros` = texto literal utilizado nesta instrução.
-        # `else` = inicia o bloco executado quando as condições anteriores não forem atendidas.
-        # `Cadastro` = texto literal utilizado nesta instrução.
         nome_tela = entidade if entidade != "Registros" else "Cadastro"
-
-        # Armazena ou associa em `defs` o valor ou resultado definido nesta linha.
-        # `defs` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a defs.
-        # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-        # `[` = abre uma lista, índice, acesso a elemento ou compreensão.
-        # `_campo_def` = função, método ou classe chamada para executar a operação relacionada a campo def.
-        # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `c` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a c.
-        # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `for` = inicia uma repetição que percorre os elementos de uma sequência ou iterável.
-        # `in` = verifica pertinência ou indica a sequência percorrida, conforme o contexto.
-        # `campos_explicitos` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a campos explicitos.
-        # `or` = operador lógico OU, que aceita que pelo menos uma das condições seja verdadeira.
-        # `nome` = texto literal utilizado nesta instrução.
-        # `,` = separa argumentos, parâmetros, propriedades ou elementos desta estrutura.
-        # `descricao` = texto literal utilizado nesta instrução.
-        # `status` = texto literal utilizado nesta instrução.
-        # `]` = fecha a lista, índice, acesso a elemento ou compreensão.
-        defs = [_campo_def(c) for c in (campos_explicitos or ["nome", "descricao", "status"])]
-
-        # Armazena ou associa em `tela` o valor ou resultado definido nesta linha.
-        # `tela` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a tela.
-        # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-        # `criar_tela_crud` = função, método ou classe chamada para executar a operação relacionada a criar tela crud.
-        # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `nome_tela` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a nome tela.
-        # `,` = separa argumentos, parâmetros, propriedades ou elementos desta estrutura.
-        # `{` = abre um dicionário, conjunto ou estrutura de compreensão.
-        # `entidade` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a entidade.
-        # `}` = fecha o dicionário, conjunto ou estrutura de compreensão.
-        # `_slug` = função, método ou classe chamada para executar a operação relacionada a slug.
-        # `registros` = texto literal utilizado nesta instrução.
-        # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `defs` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a defs.
-        # `incluir_menu` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a incluir menu.
-        # `False` = representa o valor lógico falso.
+        defs = _defs_campos_ia(campos_explicitos or ["nome", "descricao", "status"], descricao)
         tela = criar_tela_crud(nome_tela, f"Cadastro de {entidade}", _slug(entidade, "registros"), defs, incluir_menu=False)
-
-        # Armazena ou associa em `quer_login` o valor ou resultado definido nesta linha.
-        # `quer_login` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a quer login.
-        # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-        # `bool` = tipo lógico que representa os valores verdadeiro ou falso.
-        # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `re` = módulo utilizado para trabalhar com expressões regulares.
-        # `.` = acessa um atributo, método ou recurso pertencente ao objeto indicado antes do ponto.
-        # `search` = função, método ou classe chamada para executar a operação relacionada a search.
-        # `\\b(login|senha|autenticacao|acesso)\\b` = texto literal utilizado nesta instrução.
-        # `,` = separa argumentos, parâmetros, propriedades ou elementos desta estrutura.
-        # `normal` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a normal.
-        # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
         quer_login = bool(re.search(r"\b(login|senha|autenticacao|acesso)\b", normal))
-
-        # Verifica a condição informada e executa o bloco seguinte somente quando ela for verdadeira.
-        # `if` = inicia uma estrutura condicional executada quando a condição for verdadeira.
-        # `quer_login` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a quer login.
-        # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
         if quer_login:
-
-            # Armazena ou associa em `login` o valor ou resultado definido nesta linha.
-            # `login` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a login.
-            # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-            # `criar_tela_login` = função, método ou classe chamada para executar a operação relacionada a criar tela login.
-            # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-            # `nome_tela` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a nome tela.
-            # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
             login = criar_tela_login(nome_tela)
-
-            # Retorna o resultado desta linha para o ponto do programa que chamou a rotina atual.
-            # `return` = encerra a rotina atual e devolve o valor especificado.
-            # `Projeto` = classe que representa um projeto criado no Gerador Visual.
-            # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-            # `{` = abre um dicionário, conjunto ou estrutura de compreensão.
-            # `entidade` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a entidade.
-            # `}` = fecha o dicionário, conjunto ou estrutura de compreensão.
-            # `,` = separa argumentos, parâmetros, propriedades ou elementos desta estrutura.
-            # `Azul corporativo` = texto literal utilizado nesta instrução.
-            # `[` = abre uma lista, índice, acesso a elemento ou compreensão.
-            # `login` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a login.
-            # `tela` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a tela.
-            # `]` = fecha a lista, índice, acesso a elemento ou compreensão.
-            # `.` = acessa um atributo, método ou recurso pertencente ao objeto indicado antes do ponto.
-            # `id` = atributo, método ou recurso acessado com o nome `id`.
-            # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
             return Projeto(f"Sistema de {entidade}", "Azul corporativo", [login, tela], login.id)
-
-        # Retorna o resultado desta linha para o ponto do programa que chamou a rotina atual.
-        # `return` = encerra a rotina atual e devolve o valor especificado.
-        # `Projeto` = classe que representa um projeto criado no Gerador Visual.
-        # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `{` = abre um dicionário, conjunto ou estrutura de compreensão.
-        # `entidade` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a entidade.
-        # `}` = fecha o dicionário, conjunto ou estrutura de compreensão.
-        # `,` = separa argumentos, parâmetros, propriedades ou elementos desta estrutura.
-        # `Azul corporativo` = texto literal utilizado nesta instrução.
-        # `[` = abre uma lista, índice, acesso a elemento ou compreensão.
-        # `tela` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a tela.
-        # `]` = fecha a lista, índice, acesso a elemento ou compreensão.
-        # `.` = acessa um atributo, método ou recurso pertencente ao objeto indicado antes do ponto.
-        # `id` = atributo, método ou recurso acessado com o nome `id`.
-        # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
         return Projeto(f"Sistema de {entidade}", "Azul corporativo", [tela], tela.id)
 
-    # Armazena ou associa em `telas` o valor ou resultado definido nesta linha.
-    # `telas` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a telas.
-    # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-    # `[` = abre uma lista, índice, acesso a elemento ou compreensão.
-    # `]` = fecha a lista, índice, acesso a elemento ou compreensão.
     telas = []
-
-    # Percorre os elementos da sequência indicada e executa o bloco para cada item encontrado.
-    # `for` = inicia uma repetição que percorre os elementos de uma sequência ou iterável.
-    # `nome_modulo` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a nome modulo.
-    # `in` = verifica pertinência ou indica a sequência percorrida, conforme o contexto.
-    # `modulos` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a modulos.
-    # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
     for nome_modulo in modulos:
-
-        # Armazena ou associa em `defs` o valor ou resultado definido nesta linha.
-        # `defs` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a defs.
-        # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-        # `_defs_modulo` = função, método ou classe chamada para executar a operação relacionada a defs modulo.
-        # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `nome_modulo` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a nome modulo.
-        # `,` = separa argumentos, parâmetros, propriedades ou elementos desta estrutura.
-        # `descricao` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a descricao.
-        # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
         defs = _defs_modulo(nome_modulo, descricao)
-
-        # Verifica a condição informada e executa o bloco seguinte somente quando ela for verdadeira.
-        # `if` = inicia uma estrutura condicional executada quando a condição for verdadeira.
-        # `len` = função que retorna a quantidade de elementos do objeto informado.
-        # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `modulos` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a modulos.
-        # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `==` = operador de comparação utilizado para verificar se os valores são iguais.
-        # `1` = valor numérico um utilizado como unidade, incremento, índice ou valor lógico numérico, conforme o contexto desta linha.
-        # `and` = operador lógico E, que exige que as condições relacionadas sejam verdadeiras.
-        # `campos_explicitos` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a campos explicitos.
-        # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
         if len(modulos) == 1 and campos_explicitos:
-
-            # Armazena ou associa em `defs` o valor ou resultado definido nesta linha.
-            # `defs` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a defs.
-            # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-            # `[` = abre uma lista, índice, acesso a elemento ou compreensão.
-            # `_campo_def` = função, método ou classe chamada para executar a operação relacionada a campo def.
-            # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-            # `c` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a c.
-            # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-            # `for` = inicia uma repetição que percorre os elementos de uma sequência ou iterável.
-            # `in` = verifica pertinência ou indica a sequência percorrida, conforme o contexto.
-            # `campos_explicitos` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a campos explicitos.
-            # `]` = fecha a lista, índice, acesso a elemento ou compreensão.
-            defs = [_campo_def(c) for c in campos_explicitos]
-
-        # Armazena ou associa em `tabela` o valor ou resultado definido nesta linha.
-        # `tabela` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a tabela.
-        # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-        # `_slug` = função, método ou classe chamada para executar a operação relacionada a slug.
-        # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `nome_modulo` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a nome modulo.
-        # `,` = separa argumentos, parâmetros, propriedades ou elementos desta estrutura.
-        # `registros` = texto literal utilizado nesta instrução.
-        # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
+            defs = _defs_campos_ia(campos_explicitos, descricao)
         tabela = _slug(nome_modulo, "registros")
-
-        # Armazena ou associa em `titulo` o valor ou resultado definido nesta linha.
-        # `titulo` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a titulo.
-        # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-        # `{` = abre um dicionário, conjunto ou estrutura de compreensão.
-        # `nome_modulo` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a nome modulo.
-        # `}` = fecha o dicionário, conjunto ou estrutura de compreensão.
-        # `if` = inicia uma estrutura condicional executada quando a condição for verdadeira.
-        # `not` = inverte o resultado lógico da expressão seguinte.
-        # `in` = verifica pertinência ou indica a sequência percorrida, conforme o contexto.
-        # `Vendas` = texto literal utilizado nesta instrução.
-        # `,` = separa argumentos, parâmetros, propriedades ou elementos desta estrutura.
-        # `Estoque` = texto literal utilizado nesta instrução.
-        # `Tarefas` = texto literal utilizado nesta instrução.
-        # `Pedidos` = texto literal utilizado nesta instrução.
-        # `else` = inicia o bloco executado quando as condições anteriores não forem atendidas.
         titulo = f"Cadastro de {nome_modulo}" if nome_modulo not in {"Vendas", "Estoque", "Tarefas", "Pedidos"} else nome_modulo
-
-        # Executa `telas.append` com os argumentos informados para realizar a operação correspondente.
-        # `telas` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a telas.
-        # `.` = acessa um atributo, método ou recurso pertencente ao objeto indicado antes do ponto.
-        # `append` = função, método ou classe chamada para executar a operação relacionada a append.
-        # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `criar_tela_crud` = função, método ou classe chamada para executar a operação relacionada a criar tela crud.
-        # `nome_modulo` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a nome modulo.
-        # `,` = separa argumentos, parâmetros, propriedades ou elementos desta estrutura.
-        # `titulo` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a titulo.
-        # `tabela` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a tabela.
-        # `defs` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a defs.
-        # `incluir_menu` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a incluir menu.
-        # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-        # `True` = representa o valor lógico verdadeiro.
-        # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
         telas.append(criar_tela_crud(nome_modulo, titulo, tabela, defs, incluir_menu=True))
 
-    # Armazena ou associa em `nome_sistema` o valor ou resultado definido nesta linha.
-    # `nome_sistema` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a nome sistema.
-    # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-    # `_extrair_entidade` = função, método ou classe chamada para executar a operação relacionada a extrair entidade.
-    # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-    # `descricao` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a descricao.
-    # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
     nome_sistema = _extrair_entidade(descricao)
-
-    # Verifica a condição informada e executa o bloco seguinte somente quando ela for verdadeira.
-    # `if` = inicia uma estrutura condicional executada quando a condição for verdadeira.
-    # `nome_sistema` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a nome sistema.
-    # `==` = operador de comparação utilizado para verificar se os valores são iguais.
-    # `Registros` = texto literal utilizado nesta instrução.
-    # `or` = operador lógico OU, que aceita que pelo menos uma das condições seja verdadeira.
-    # `in` = verifica pertinência ou indica a sequência percorrida, conforme o contexto.
-    # `modulos` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a modulos.
-    # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
     if nome_sistema == "Registros" or nome_sistema in modulos:
-
-        # Armazena ou associa em `nome_sistema` o valor ou resultado definido nesta linha.
-        # `nome_sistema` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a nome sistema.
-        # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-        # `Sistema ` = texto literal utilizado nesta instrução.
-        # `+` = operador utilizado para realizar soma ou concatenação, conforme os valores envolvidos.
-        # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `Integrado` = texto literal utilizado nesta instrução.
-        # `if` = inicia uma estrutura condicional executada quando a condição for verdadeira.
-        # `len` = função que retorna a quantidade de elementos do objeto informado.
-        # `modulos` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a modulos.
-        # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `>` = operador de comparação utilizado para verificar se o valor da esquerda é maior.
-        # `1` = valor numérico um utilizado como unidade, incremento, índice ou valor lógico numérico, conforme o contexto desta linha.
-        # `else` = inicia o bloco executado quando as condições anteriores não forem atendidas.
-        # `[` = abre uma lista, índice, acesso a elemento ou compreensão.
-        # `0` = valor numérico zero utilizado como valor inicial, índice, limite ou ausência de quantidade, conforme o contexto desta linha.
-        # `]` = fecha a lista, índice, acesso a elemento ou compreensão.
         nome_sistema = "Sistema " + ("Integrado" if len(modulos) > 1 else modulos[0])
-
-    # Verifica a condição informada e executa o bloco seguinte somente quando ela for verdadeira.
-    # `if` = inicia uma estrutura condicional executada quando a condição for verdadeira.
-    # `len` = função que retorna a quantidade de elementos do objeto informado.
-    # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-    # `telas` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a telas.
-    # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-    # `>` = operador de comparação utilizado para verificar se o valor da esquerda é maior.
-    # `1` = valor numérico um utilizado como unidade, incremento, índice ou valor lógico numérico, conforme o contexto desta linha.
-    # `or` = operador lógico OU, que aceita que pelo menos uma das condições seja verdadeira.
-    # `re` = módulo utilizado para trabalhar com expressões regulares.
-    # `.` = acessa um atributo, método ou recurso pertencente ao objeto indicado antes do ponto.
-    # `search` = função, método ou classe chamada para executar a operação relacionada a search.
-    # `\\b(login|menu|senha|autenticacao)\\b` = texto literal utilizado nesta instrução.
-    # `,` = separa argumentos, parâmetros, propriedades ou elementos desta estrutura.
-    # `normal` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a normal.
-    # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
     if len(telas) > 1 or re.search(r"\b(login|menu|senha|autenticacao)\b", normal):
-
-        # Retorna o resultado desta linha para o ponto do programa que chamou a rotina atual.
-        # `return` = encerra a rotina atual e devolve o valor especificado.
-        # `montar_projeto_com_fluxo` = função, método ou classe chamada para executar a operação relacionada a montar projeto com fluxo.
-        # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `nome_sistema` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a nome sistema.
-        # `,` = separa argumentos, parâmetros, propriedades ou elementos desta estrutura.
-        # `Azul corporativo` = texto literal utilizado nesta instrução.
-        # `telas` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a telas.
-        # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
         return montar_projeto_com_fluxo(nome_sistema, "Azul corporativo", telas)
-
-    # Armazena ou associa em `telas[0].componentes` o valor ou resultado definido nesta linha.
-    # `telas` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a telas.
-    # `[` = abre uma lista, índice, acesso a elemento ou compreensão.
-    # `0` = valor numérico zero utilizado como valor inicial, índice, limite ou ausência de quantidade, conforme o contexto desta linha.
-    # `]` = fecha a lista, índice, acesso a elemento ou compreensão.
-    # `.` = acessa um atributo, método ou recurso pertencente ao objeto indicado antes do ponto.
-    # `componentes` = atributo, método ou recurso acessado com o nome `componentes`.
-    # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-    # `c` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a c.
-    # `for` = inicia uma repetição que percorre os elementos de uma sequência ou iterável.
-    # `in` = verifica pertinência ou indica a sequência percorrida, conforme o contexto.
-    # `0` = valor numérico zero utilizado como valor inicial, índice, limite ou ausência de quantidade, conforme o contexto desta linha.
-    # `if` = inicia uma estrutura condicional executada quando a condição for verdadeira.
-    # `nome` = atributo, método ou recurso acessado com o nome `nome`.
-    # `not` = inverte o resultado lógico da expressão seguinte.
-    # `{` = abre um dicionário, conjunto ou estrutura de compreensão.
-    # `btn_menu` = texto literal utilizado nesta instrução.
-    # `,` = separa argumentos, parâmetros, propriedades ou elementos desta estrutura.
-    # `btn_sair` = texto literal utilizado nesta instrução.
-    # `}` = fecha o dicionário, conjunto ou estrutura de compreensão.
     telas[0].componentes = [c for c in telas[0].componentes if c.nome not in {"btn_menu", "btn_sair"}]
-
-    # Retorna o resultado desta linha para o ponto do programa que chamou a rotina atual.
-    # `return` = encerra a rotina atual e devolve o valor especificado.
-    # `Projeto` = classe que representa um projeto criado no Gerador Visual.
-    # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-    # `nome_sistema` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a nome sistema.
-    # `,` = separa argumentos, parâmetros, propriedades ou elementos desta estrutura.
-    # `Azul corporativo` = texto literal utilizado nesta instrução.
-    # `telas` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a telas.
-    # `[` = abre uma lista, índice, acesso a elemento ou compreensão.
-    # `0` = valor numérico zero utilizado como valor inicial, índice, limite ou ausência de quantidade, conforme o contexto desta linha.
-    # `]` = fecha a lista, índice, acesso a elemento ou compreensão.
-    # `.` = acessa um atributo, método ou recurso pertencente ao objeto indicado antes do ponto.
-    # `id` = atributo, método ou recurso acessado com o nome `id`.
-    # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
     return Projeto(nome_sistema, "Azul corporativo", telas, telas[0].id)
+
 
 # Define a rotina `_limpar_json_resposta`, responsável por executar a lógica relacionada a limpar json resposta.
 # `def` = define uma nova função ou um novo método.
@@ -3556,17 +3333,18 @@ def _projeto_de_especificacao(spec: dict[str, Any], descricao_original: str) -> 
 # `->` = indica a anotação do tipo de valor retornado pela função ou método.
 # `Projeto` = classe que representa um projeto criado no Gerador Visual.
 def _criar_com_ollama(descricao: str, modelo: str) -> Projeto:
-
-    # Inicia ou fornece um texto de múltiplas linhas utilizado por esta instrução.
-    # string de múltiplas linhas = mantém um conteúdo textual contínuo que deve permanecer intacto para o funcionamento desta instrução.
     prompt = f"""Você é um arquiteto de sistemas desktop Python/Tkinter/SQLite. Converta o pedido do usuário em uma especificação JSON para um gerador visual educacional.
 
 REGRAS:
 - Responda SOMENTE JSON válido.
 - Quando houver mais de uma tela funcional, defina login=true e menu=true.
-- Não inclua Login nem Menu dentro de "telas"; o gerador os criará automaticamente.
+- Não inclua Login nem Menu dentro de \"telas\"; o gerador os criará automaticamente.
 - Cada tela funcional deve ter campos suficientes para um CRUD útil.
-- widget permitido: Entry, Text, Combobox, Spinbox, Checkbutton.
+- NUNCA transforme ações de botão em campos. Palavras como Cadastrar, Salvar, Alterar, Editar, Atualizar, Excluir, Limpar e Pesquisar são ações, não Entry.
+- Quando o usuário pedir um botão, não crie um campo com o mesmo nome.
+- Quando o usuário pedir Combobox/lista suspensa, use widget=\"Combobox\" e copie as opções pedidas pelo usuário.
+- Se houver campo sexo com Masculino e Feminino, use Combobox com exatamente essas opções.
+- widgets de campo permitidos: Entry, Text, Combobox, Spinbox, Checkbutton, Radiobutton, Scale, PasswordEntry, EmailEntry, DateEntry, TimeEntry, ScrolledText, ToggleButton.
 - tipo_sql permitido: TEXT, INTEGER, REAL, NUMERIC.
 - mascara: Nenhuma, CPF, CNPJ, Telefone, CEP, Data, Moeda.
 - validacao: Nenhuma, E-mail, Inteiro, Decimal, CPF, CNPJ, Telefone, CEP, Data.
@@ -3574,17 +3352,18 @@ REGRAS:
 
 FORMATO:
 {{
-  "nome": "Nome do sistema",
-  "tema": "Azul corporativo",
-  "login": true,
-  "menu": true,
-  "telas": [
+  \"nome\": \"Nome do sistema\",
+  \"tema\": \"Azul corporativo\",
+  \"login\": true,
+  \"menu\": true,
+  \"telas\": [
     {{
-      "nome": "Clientes",
-      "titulo": "Cadastro de Clientes",
-      "tabela": "clientes",
-      "campos": [
-        {{"nome":"nome","rotulo":"Nome","tipo_sql":"TEXT","widget":"Entry","obrigatorio":true,"opcoes":[],"mascara":"Nenhuma","validacao":"Nenhuma"}}
+      \"nome\": \"Clientes\",
+      \"titulo\": \"Cadastro de Clientes\",
+      \"tabela\": \"clientes\",
+      \"campos\": [
+        {{\"nome\":\"nome\",\"rotulo\":\"Nome\",\"tipo_sql\":\"TEXT\",\"widget\":\"Entry\",\"obrigatorio\":true,\"opcoes\":[],\"mascara\":\"Nenhuma\",\"validacao\":\"Nenhuma\"}},
+        {{\"nome\":\"sexo\",\"rotulo\":\"Sexo\",\"tipo_sql\":\"TEXT\",\"widget\":\"Combobox\",\"obrigatorio\":false,\"opcoes\":[\"Masculino\",\"Feminino\"],\"mascara\":\"Nenhuma\",\"validacao\":\"Nenhuma\"}}
       ]
     }}
   ]
@@ -3593,120 +3372,19 @@ FORMATO:
 PEDIDO DO USUÁRIO:
 {descricao}
 """
-
-    # Armazena ou associa em `payload` o valor ou resultado definido nesta linha.
-    # `payload` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a payload.
-    # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-    # `json` = módulo utilizado para converter dados entre objetos Python e o formato JSON.
-    # `.` = acessa um atributo, método ou recurso pertencente ao objeto indicado antes do ponto.
-    # `dumps` = função, método ou classe chamada para executar a operação relacionada a dumps.
-    # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-    # `{` = abre um dicionário, conjunto ou estrutura de compreensão.
-    # `model` = texto literal utilizado nesta instrução.
-    # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
-    # `modelo` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a modelo.
-    # `,` = separa argumentos, parâmetros, propriedades ou elementos desta estrutura.
-    # `prompt` = texto literal utilizado nesta instrução.
-    # `prompt` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a prompt.
-    # `stream` = texto literal utilizado nesta instrução.
-    # `False` = representa o valor lógico falso.
-    # `format` = texto literal utilizado nesta instrução.
-    # `json` = texto literal utilizado nesta instrução.
-    # `}` = fecha o dicionário, conjunto ou estrutura de compreensão.
-    # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-    # `encode` = função, método ou classe chamada para executar a operação relacionada a encode.
-    # `utf-8` = texto literal utilizado nesta instrução.
     payload = json.dumps({"model": modelo, "prompt": prompt, "stream": False, "format": "json"}).encode("utf-8")
-
-    # Armazena ou associa em `req` o valor ou resultado definido nesta linha.
-    # `req` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a req.
-    # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-    # `urllib` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a urllib.
-    # `.` = acessa um atributo, método ou recurso pertencente ao objeto indicado antes do ponto.
-    # `request` = atributo, método ou recurso acessado com o nome `request`.
-    # `Request` = função, método ou classe chamada para executar a operação relacionada a Request.
-    # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-    # `http://127.0.0.1:11434/api/generate` = texto literal utilizado nesta instrução.
-    # `,` = separa argumentos, parâmetros, propriedades ou elementos desta estrutura.
-    # `data` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a data.
-    # `payload` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a payload.
-    # `headers` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a headers.
-    # `{` = abre um dicionário, conjunto ou estrutura de compreensão.
-    # `Content-Type` = texto literal utilizado nesta instrução.
-    # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
-    # `application/json` = texto literal utilizado nesta instrução.
-    # `}` = fecha o dicionário, conjunto ou estrutura de compreensão.
-    # `method` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a method.
-    # `POST` = texto literal utilizado nesta instrução.
-    # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-    req = urllib.request.Request("http://127.0.0.1:11434/api/generate", data=payload, headers={"Content-Type": "application/json"}, method="POST")
-
-    # Abre um contexto controlado para utilizar o recurso indicado e finalizar seu gerenciamento automaticamente ao sair do bloco.
-    # `with` = inicia um gerenciador de contexto para controlar automaticamente o recurso utilizado no bloco.
-    # `urllib` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a urllib.
-    # `.` = acessa um atributo, método ou recurso pertencente ao objeto indicado antes do ponto.
-    # `request` = atributo, método ou recurso acessado com o nome `request`.
-    # `urlopen` = função, método ou classe chamada para executar a operação relacionada a urlopen.
-    # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-    # `req` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a req.
-    # `,` = separa argumentos, parâmetros, propriedades ou elementos desta estrutura.
-    # `timeout` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a timeout.
-    # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-    # `120` = valor numérico associado a `timeout` nesta instrução.
-    # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-    # `as` = define um nome alternativo para o recurso importado ou para o valor capturado no contexto.
-    # `resp` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a resp.
-    # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
+    req = urllib.request.Request(
+        "http://127.0.0.1:11434/api/generate",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
     with urllib.request.urlopen(req, timeout=120) as resp:
-
-        # Armazena ou associa em `resposta` o valor ou resultado definido nesta linha.
-        # `resposta` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a resposta.
-        # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-        # `json` = módulo utilizado para converter dados entre objetos Python e o formato JSON.
-        # `.` = acessa um atributo, método ou recurso pertencente ao objeto indicado antes do ponto.
-        # `loads` = função, método ou classe chamada para executar a operação relacionada a loads.
-        # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `resp` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a resp.
-        # `read` = função, método ou classe chamada para executar a operação relacionada a read.
-        # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `decode` = função, método ou classe chamada para executar a operação relacionada a decode.
-        # `utf-8` = texto literal utilizado nesta instrução.
         resposta = json.loads(resp.read().decode("utf-8"))
-
-    # Armazena ou associa em `conteudo` o valor ou resultado definido nesta linha.
-    # `conteudo` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a conteudo.
-    # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-    # `resposta` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a resposta.
-    # `.` = acessa um atributo, método ou recurso pertencente ao objeto indicado antes do ponto.
-    # `get` = função, método ou classe chamada para executar a operação relacionada a get.
-    # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-    # `response` = texto literal utilizado nesta instrução.
-    # `,` = separa argumentos, parâmetros, propriedades ou elementos desta estrutura.
-    # texto vazio = representa uma string sem caracteres.
-    # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
     conteudo = resposta.get("response", "")
-
-    # Armazena ou associa em `spec` o valor ou resultado definido nesta linha.
-    # `spec` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a spec.
-    # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-    # `json` = módulo utilizado para converter dados entre objetos Python e o formato JSON.
-    # `.` = acessa um atributo, método ou recurso pertencente ao objeto indicado antes do ponto.
-    # `loads` = função, método ou classe chamada para executar a operação relacionada a loads.
-    # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-    # `_limpar_json_resposta` = função, método ou classe chamada para executar a operação relacionada a limpar json resposta.
-    # `conteudo` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a conteudo.
-    # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
     spec = json.loads(_limpar_json_resposta(conteudo))
-
-    # Retorna o resultado desta linha para o ponto do programa que chamou a rotina atual.
-    # `return` = encerra a rotina atual e devolve o valor especificado.
-    # `_projeto_de_especificacao` = função, método ou classe chamada para executar a operação relacionada a projeto de especificacao.
-    # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-    # `spec` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a spec.
-    # `,` = separa argumentos, parâmetros, propriedades ou elementos desta estrutura.
-    # `descricao` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a descricao.
-    # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
     return _projeto_de_especificacao(spec, descricao)
+
 
 # Define a rotina `criar_projeto_inteligente`, responsável por executar a lógica relacionada a criar projeto inteligente.
 # `def` = define uma nova função ou um novo método.
@@ -3723,130 +3401,33 @@ PEDIDO DO USUÁRIO:
 # texto vazio = representa uma string sem caracteres.
 # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
 def criar_projeto_inteligente(descricao: str, preferir_ollama=True, modelo=""):
-
-    # Fornece o texto literal utilizado como argumento, valor ou conteúdo da instrução iniciada nas linhas anteriores.
-    # `Retorna (Projeto, descrição_do_motor). Nunca depende de chave de API.` = texto literal utilizado nesta instrução.
     """Retorna (Projeto, descrição_do_motor). Nunca depende de chave de API."""
-
     projeto_catalogo = _projeto_catalogo_por_prompt(descricao)
     if projeto_catalogo is not None:
         projeto, numero, nome = projeto_catalogo
+        projeto = _ajustar_projeto_por_prompt_ia(projeto, descricao)
         return projeto, f"Biblioteca inteligente de projetos (Projeto {numero:02d} - {nome})"
 
-    # Verifica a condição informada e executa o bloco seguinte somente quando ela for verdadeira.
-    # `if` = inicia uma estrutura condicional executada quando a condição for verdadeira.
-    # `calculadora` = texto literal utilizado nesta instrução.
-    # `in` = verifica pertinência ou indica a sequência percorrida, conforme o contexto.
-    # `_normalizar` = função, método ou classe chamada para executar a operação relacionada a normalizar.
-    # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-    # `descricao` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a descricao.
-    # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-    # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
     normal_descricao = _normalizar(descricao).strip()
     if normal_descricao in {"calculadora", "crie uma calculadora", "criar calculadora", "calculadora basica"}:
+        projeto = _ajustar_projeto_por_prompt_ia(modelo_calculadora(), descricao)
+        return projeto, "Gerador funcional interno"
 
-        # Retorna o resultado desta linha para o ponto do programa que chamou a rotina atual.
-        # `return` = encerra a rotina atual e devolve o valor especificado.
-        # `modelo_calculadora` = função, método ou classe chamada para executar a operação relacionada a modelo calculadora.
-        # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `,` = separa argumentos, parâmetros, propriedades ou elementos desta estrutura.
-        # `Gerador funcional interno` = texto literal utilizado nesta instrução.
-        return modelo_calculadora(), "Gerador funcional interno"
-
-    # Verifica a condição informada e executa o bloco seguinte somente quando ela for verdadeira.
-    # `if` = inicia uma estrutura condicional executada quando a condição for verdadeira.
-    # `preferir_ollama` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a preferir ollama.
-    # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
     if preferir_ollama:
-
-        # Armazena ou associa em `modelos` o valor ou resultado definido nesta linha.
-        # `modelos` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a modelos.
-        # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-        # `listar_modelos_ollama` = função, método ou classe chamada para executar a operação relacionada a listar modelos ollama.
-        # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
         modelos = listar_modelos_ollama()
-
-        # Armazena ou associa em `escolhido` o valor ou resultado definido nesta linha.
-        # `escolhido` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a escolhido.
-        # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-        # `modelo` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a modelo.
-        # `if` = inicia uma estrutura condicional executada quando a condição for verdadeira.
-        # `in` = verifica pertinência ou indica a sequência percorrida, conforme o contexto.
-        # `modelos` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a modelos.
-        # `else` = inicia o bloco executado quando as condições anteriores não forem atendidas.
-        # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-        # `[` = abre uma lista, índice, acesso a elemento ou compreensão.
-        # `0` = valor numérico zero utilizado como valor inicial, índice, limite ou ausência de quantidade, conforme o contexto desta linha.
-        # `]` = fecha a lista, índice, acesso a elemento ou compreensão.
-        # texto vazio = representa uma string sem caracteres.
-        # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
         escolhido = modelo if modelo in modelos else (modelos[0] if modelos else "")
-
-        # Verifica a condição informada e executa o bloco seguinte somente quando ela for verdadeira.
-        # `if` = inicia uma estrutura condicional executada quando a condição for verdadeira.
-        # `escolhido` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a escolhido.
-        # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
         if escolhido:
-
-            # Inicia um bloco protegido para permitir o tratamento de possíveis erros durante sua execução.
-            # `try` = inicia um bloco protegido para tratamento de possíveis exceções.
-            # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
             try:
-
-                # Retorna o resultado desta linha para o ponto do programa que chamou a rotina atual.
-                # `return` = encerra a rotina atual e devolve o valor especificado.
-                # `_criar_com_ollama` = função, método ou classe chamada para executar a operação relacionada a criar com ollama.
-                # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-                # `descricao` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a descricao.
-                # `,` = separa argumentos, parâmetros, propriedades ou elementos desta estrutura.
-                # `escolhido` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a escolhido.
-                # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-                # `{` = abre um dicionário, conjunto ou estrutura de compreensão.
-                # `}` = fecha o dicionário, conjunto ou estrutura de compreensão.
-                return _criar_com_ollama(descricao, escolhido), f"IA local Ollama ({escolhido})"
-
-            # Define o tratamento executado quando ocorre a exceção indicada durante o bloco protegido.
-            # `except` = define o bloco executado quando ocorre a exceção indicada.
-            # `Exception` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a Exception.
-            # `as` = define um nome alternativo para o recurso importado ou para o valor capturado no contexto.
-            # `erro` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a erro.
-            # `:` = separa partes da instrução e, conforme o contexto, marca anotação de tipo, chave e valor ou início de bloco.
+                projeto = _criar_com_ollama(descricao, escolhido)
+                projeto = _ajustar_projeto_por_prompt_ia(projeto, descricao)
+                return projeto, f"IA local Ollama ({escolhido})"
             except Exception as erro:
-
-                # Armazena ou associa em `projeto` o valor ou resultado definido nesta linha.
-                # `projeto` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a projeto.
-                # `=` = operador de atribuição utilizado para armazenar ou associar o valor da direita ao elemento da esquerda.
-                # `_projeto_interpretador_local` = função, método ou classe chamada para executar a operação relacionada a projeto interpretador local.
-                # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-                # `descricao` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a descricao.
-                # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-                projeto = _projeto_interpretador_local(descricao)
-
-                # Retorna o resultado desta linha para o ponto do programa que chamou a rotina atual.
-                # `return` = encerra a rotina atual e devolve o valor especificado.
-                # `projeto` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a projeto.
-                # `,` = separa argumentos, parâmetros, propriedades ou elementos desta estrutura.
-                # `{` = abre um dicionário, conjunto ou estrutura de compreensão.
-                # `type` = função, método ou classe chamada para executar a operação relacionada a type.
-                # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-                # `erro` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a erro.
-                # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-                # `.` = acessa um atributo, método ou recurso pertencente ao objeto indicado antes do ponto.
-                # `__name__` = atributo, método ou recurso acessado com o nome `__name__`.
-                # `}` = fecha o dicionário, conjunto ou estrutura de compreensão.
+                projeto = _ajustar_projeto_por_prompt_ia(_projeto_interpretador_local(descricao), descricao)
                 return projeto, f"Interpretador local avançado (Ollama indisponível nesta tentativa: {type(erro).__name__})"
 
-    # Retorna o resultado desta linha para o ponto do programa que chamou a rotina atual.
-    # `return` = encerra a rotina atual e devolve o valor especificado.
-    # `_projeto_interpretador_local` = função, método ou classe chamada para executar a operação relacionada a projeto interpretador local.
-    # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-    # `descricao` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a descricao.
-    # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-    # `,` = separa argumentos, parâmetros, propriedades ou elementos desta estrutura.
-    # `Interpretador local avançado` = texto literal utilizado nesta instrução.
-    return _projeto_interpretador_local(descricao), "Interpretador local avançado"
+    projeto = _ajustar_projeto_por_prompt_ia(_projeto_interpretador_local(descricao), descricao)
+    return projeto, "Interpretador local avançado"
+
 
 # Define a rotina `criar_projeto_por_descricao`, responsável por executar a lógica relacionada a criar projeto por descricao.
 # `def` = define uma nova função ou um novo método.
@@ -3859,11 +3440,6 @@ def criar_projeto_inteligente(descricao: str, preferir_ollama=True, modelo=""):
 # `->` = indica a anotação do tipo de valor retornado pela função ou método.
 # `Projeto` = classe que representa um projeto criado no Gerador Visual.
 def criar_projeto_por_descricao(descricao: str) -> Projeto:
+    projeto = _projeto_interpretador_local(descricao)
+    return _ajustar_projeto_por_prompt_ia(projeto, descricao)
 
-    # Retorna o resultado desta linha para o ponto do programa que chamou a rotina atual.
-    # `return` = encerra a rotina atual e devolve o valor especificado.
-    # `_projeto_interpretador_local` = função, método ou classe chamada para executar a operação relacionada a projeto interpretador local.
-    # `(` = abre a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-    # `descricao` = identificador utilizado nesta linha para representar ou acessar o valor relacionado a descricao.
-    # `)` = fecha a lista de argumentos, parâmetros, condição ou agrupamento correspondente.
-    return _projeto_interpretador_local(descricao)

@@ -4031,6 +4031,32 @@ class AplicativoGeradorVisual(tk.Tk):
             "Crie um sistema de RH com Funcionários, Cargos e Férias.",
             "Crie um cadastro de fornecedores com CNPJ, nome, telefone, e-mail, cidade e status.",
             "Crie um sistema financeiro com descrição, tipo, categoria, valor, data, status e observações.",
+
+            # Exemplos específicos dos componentes disponíveis no projeto.
+            "Crie um formulário com um Label chamado Aviso exibindo o texto Preencha os dados abaixo.",
+            "Crie um cadastro com um campo Entry chamado Nome Completo.",
+            "Crie um cadastro com um campo Text chamado Observações para texto multilinha.",
+            "Crie um cadastro com uma Combobox de sexo com as opções Masculino e Feminino.",
+            "Crie um programa com uma Listbox para mostrar os nomes cadastrados.",
+            "Crie um cadastro com uma Treeview para exibir os registros em forma de tabela.",
+            "Crie um cadastro com botões Cadastrar, Alterar, Excluir e Editar; esses itens devem ser botões e não campos de texto.",
+            "Crie um cadastro com um Checkbutton chamado Ativo para marcar se o registro está ativo.",
+            "Crie um formulário com um Radiobutton chamado Forma de Contato para escolher uma opção.",
+            "Crie um cadastro com um Spinbox chamado Quantidade para informar valores numéricos.",
+            "Crie um formulário com um Scale chamado Nível para escolher um valor com controle deslizante.",
+            "Crie um formulário com um Separator horizontal separando a área de dados da área de ações.",
+            "Crie um formulário com um Frame para agrupar visualmente os dados principais.",
+            "Crie um cadastro com um Filtro para pesquisar os dados exibidos na Treeview.",
+            "Crie uma tela de acesso com um PasswordEntry chamado Senha.",
+            "Crie um cadastro com um EmailEntry chamado E-mail.",
+            "Crie um cadastro com um DateEntry chamado Data de Nascimento.",
+            "Crie um cadastro com um TimeEntry chamado Horário.",
+            "Crie um cadastro com um ScrolledText chamado Descrição Completa para escrever textos grandes com rolagem.",
+            "Crie um programa com um Menubutton chamado Opções contendo três opções.",
+            "Crie um formulário com um ToggleButton chamado Ativar Recurso.",
+            "Crie um programa com uma Progressbar para mostrar o andamento de uma tarefa.",
+            "Crie uma tela com um VSeparator para separar duas áreas verticalmente.",
+            "Crie um programa com um Canvas chamado Área de Desenho onde o usuário possa desenhar.",
         ]
 
         janela = tk.Toplevel(self)
